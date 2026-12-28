@@ -2,7 +2,7 @@
 
 Records what your PC is playing. One button.
 
-![TempTrack](img/temptrack.png)
+<img src="img/temptrack.png" width="420" alt="TempTrack while recording: folder, name, Output or Input switch, timer, waveform and Stop button">
 
 Made for grabbing pieces of music for a film's temp track. Works for any sound.
 
