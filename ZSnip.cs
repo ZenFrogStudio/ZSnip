@@ -1,4 +1,4 @@
-// TempTrack: one button that records to a WAV file, either what Windows is playing
+// ZSnip: one button that records to a WAV file, either what Windows is playing
 // (Output) or what comes in from the microphone or line in (Input). It always uses
 // the device that Windows has set as the default.
 //
@@ -20,15 +20,15 @@ using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("TempTrack")]
+[assembly: AssemblyTitle("ZSnip")]
 [assembly: AssemblyDescription("Records what Windows is playing, or your microphone, to a WAV file")]
-[assembly: AssemblyProduct("TempTrack")]
+[assembly: AssemblyProduct("ZSnip")]
 [assembly: AssemblyCompany("Z3n")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Z3n")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
-namespace TempTrack
+namespace ZSnip
 {
     static class Program
     {
@@ -43,11 +43,11 @@ namespace TempTrack
             catch (EntryPointNotFoundException) { SetProcessDPIAware(); }
 
             bool first;
-            using (var only = new Mutex(true, "TempTrack.SingleInstance", out first))
+            using (var only = new Mutex(true, "ZSnip.SingleInstance", out first))
             {
                 if (!first)
                 {
-                    MessageBox.Show("TempTrack is already open.", "TempTrack");
+                    MessageBox.Show("ZSnip is already open.", "ZSnip");
                     return;
                 }
                 Application.EnableVisualStyles();
@@ -446,7 +446,7 @@ namespace TempTrack
 
         public MainForm()
         {
-            Text = "TempTrack 1.2";
+            Text = "ZSnip 1.2";
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Back;
             DoubleBuffered = true;
@@ -821,7 +821,7 @@ namespace TempTrack
                 string problem = WriteProblem(folder);
                 if (problem != null)
                 {
-                    MessageBox.Show(this, "TempTrack can't save in that folder.\n\n" + problem, "TempTrack", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "ZSnip can't save in that folder.\n\n" + problem, "ZSnip", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return false;
                 }
                 settings.Folder = folder;
@@ -835,7 +835,7 @@ namespace TempTrack
         // Finds out now, rather than after the music has played.
         static string WriteProblem(string folder)
         {
-            string test = Path.Combine(folder, "temptrack-test-" + Guid.NewGuid().ToString("N") + ".tmp");
+            string test = Path.Combine(folder, "zsnip-test-" + Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 using (new FileStream(test, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.DeleteOnClose)) { }
@@ -906,17 +906,19 @@ namespace TempTrack
         public string Name = "";
         public bool Input;      // false records the output
 
-        static string FilePath
-        {
-            get { return Path.Combine(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TempTrack"), "settings.txt"); }
-        }
+        internal static string Home = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+
+        static string FilePath { get { return In("ZSnip"); } }
+
+        static string In(string app) { return Path.Combine(Path.Combine(Home, app), "settings.txt"); }
 
         public static Settings Load()
         {
             var settings = new Settings();
             try
             {
-                string[] lines = File.ReadAllLines(FilePath);
+                // The app was called TempTrack up to 1.2.0. Its settings are read until ZSnip has saved its own.
+                string[] lines = File.ReadAllLines(File.Exists(FilePath) ? FilePath : In("TempTrack"));
                 if (lines.Length > 1) settings.Name = lines[1];
                 // Version 1.0 filled in a folder by itself, so only a folder saved by 1.1 or later counts as chosen.
                 if (lines.Length > 2 && lines[0].Trim() != "") settings.Folder = lines[0].Trim();
@@ -1269,7 +1271,7 @@ namespace TempTrack
             if (tag == 0xFFFE) tag = Marshal.ReadInt32(format, 24);       // extensible: the real type is in SubFormat
             isFloat = tag == 3;
             if (!(isFloat && bits == 32) && !(tag == 1 && (bits == 16 || bits == 24 || bits == 32)))
-                throw new NotSupportedException("Your sound device uses a format TempTrack can't read (type " + tag + ", " + bits + "-bit).");
+                throw new NotSupportedException("Your sound device uses a format ZSnip can't read (type " + tag + ", " + bits + "-bit).");
             channels = Math.Min(sourceChannels, 2);
             if (sourceChannels > 2) PlanDownmix((ushort)Marshal.ReadInt16(format, 0) == 0xFFFE ? Marshal.ReadInt32(format, 20) : 0);
         }

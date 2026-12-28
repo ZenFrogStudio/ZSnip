@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1 — 2026-12-28
+
+- Renamed TempTrack to ZSnip. Settings saved by TempTrack carry over, and recordings are named the same way as before.
+
 ## 1.2.0 — 2026-12-27
 
 First public release.

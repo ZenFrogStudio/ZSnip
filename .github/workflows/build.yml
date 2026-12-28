@@ -31,7 +31,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: TempTrack
+          name: ZSnip
           path: |
-            TempTrack.exe
+            ZSnip.exe
             pictures

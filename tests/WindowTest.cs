@@ -14,7 +14,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 
-namespace TempTrack
+namespace ZSnip
 {
     static class WindowTest
     {
@@ -31,14 +31,36 @@ namespace TempTrack
             Application.SetCompatibleTextRenderingDefault(false);
 
             string pictures = args.Length > 0 ? args[0] : null;
+            // Settings go to an empty folder, so the test never touches the real ones.
+            Settings.Home = Path.Combine(Path.GetTempPath(), "zsnip-settings-" + Guid.NewGuid().ToString("N"));
+            OldSettings();
+
             Sizes(pictures);
-            if (pictures != null) ReadmePicture(Path.Combine(pictures, "temptrack.png"));
+            if (pictures != null) ReadmePicture(Path.Combine(pictures, "zsnip.png"));
             Minimized();
             KeysAndMouse();
             Recorder();
 
+            Directory.Delete(Settings.Home, true);
             Console.WriteLine(failures == 0 ? "All checks passed." : failures + " checks failed.");
             return failures == 0 ? 0 : 1;
+        }
+
+        // Settings saved while the app was called TempTrack carry over.
+        static void OldSettings()
+        {
+            Directory.CreateDirectory(Path.Combine(Settings.Home, "TempTrack"));
+            File.WriteAllLines(Path.Combine(Settings.Home, "TempTrack", "settings.txt"), new[] { @"D:\Film", "chase", "1.1", "input" });
+            Settings old = Settings.Load();
+            Check(old.Folder == @"D:\Film" && old.Name == "chase" && old.Input, "Settings from TempTrack were not read");
+
+            old.Folder = @"D:\New";
+            old.Save();
+            Check(Settings.Load().Folder == @"D:\New", "ZSnip's own settings were not used first");
+
+            Directory.Delete(Settings.Home, true);
+            Check(Settings.Load().Folder == null, "A new install should have no folder chosen");
+            Directory.CreateDirectory(Settings.Home);
         }
 
         static void Sizes(string pictures)
@@ -173,7 +195,7 @@ namespace TempTrack
         {
             foreach (bool input in new[] { false, true })
             {
-                string path = Path.Combine(Path.GetTempPath(), "temptrack-" + Guid.NewGuid().ToString("N") + ".wav");
+                string path = Path.Combine(Path.GetTempPath(), "zsnip-" + Guid.NewGuid().ToString("N") + ".wav");
                 var recorder = new LoopbackRecorder();
                 string problem = recorder.Start(path, input);
                 if (problem == null)
