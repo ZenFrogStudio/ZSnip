@@ -30,7 +30,9 @@ namespace TempTrack
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            Sizes(args.Length > 0 ? args[0] : null);
+            string pictures = args.Length > 0 ? args[0] : null;
+            Sizes(pictures);
+            if (pictures != null) ReadmePicture(Path.Combine(pictures, "temptrack.png"));
             Minimized();
             KeysAndMouse();
             Recorder();
@@ -186,6 +188,34 @@ namespace TempTrack
             }
         }
 
+        // The window while recording, with made-up music.
+        static void ReadmePicture(string path)
+        {
+            using (MainForm form = Open())
+            {
+                SetScale(form, 1.5f);
+                form.Controls.OfType<FolderCard>().First().Folder = @"D:\Film\Temp Tracks";
+                form.Controls.OfType<TextBox>().First().Text = "river chase";
+
+                var recorder = new LoopbackRecorder();
+                Set(recorder, "rate", 48000);
+                Set(recorder, "channels", 2);
+                Set(recorder, "frames", 48000L * 42);
+                Set(form, "recorder", recorder);
+                Set(form, "status", recorder.Quality);
+                double[] levels = Field<double[]>(form, "levels");
+                for (int i = 0; i < levels.Length; i++) levels[i] = 0.18 + 0.75 * Math.Abs(Math.Sin(i * 0.11 + 0.4)) * (0.55 + 0.45 * Math.Abs(Math.Sin(i * 0.83)));
+                RecordButton button = form.Controls.OfType<RecordButton>().First();
+                button.Recording = true;
+                button.Level = 0.8;
+                form.Controls.OfType<SourceSwitch>().First().Enabled = false;
+
+                Picture(form, path);
+                Set(form, "recorder", null);
+                form.Controls.OfType<TextBox>().First().Text = "";
+            }
+        }
+
         // ---- helpers
 
         static MainForm Open()
@@ -213,6 +243,8 @@ namespace TempTrack
         static float Scale(MainForm form) { return Field<float>(form, "zoom"); }
         static T Field<T>(MainForm form, string name) { return (T)typeof(MainForm).GetField(name, Any).GetValue(form); }
 
+        static void Set(object target, string name, object value) { target.GetType().GetField(name, Any).SetValue(target, value); }
+
         static void Send(Control to, int message, int w, int l)
         {
             SendMessage(to.Handle, message, new IntPtr(w), new IntPtr(l));
@@ -222,12 +254,14 @@ namespace TempTrack
         static void Picture(MainForm form, string path)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(path));
+            form.TopMost = true;
             form.Refresh();
-            using (var whole = new Bitmap(form.Width, form.Height))
+            Application.DoEvents();
+            Thread.Sleep(150);
+            using (var picture = new Bitmap(form.ClientSize.Width, form.ClientSize.Height))
             {
-                form.DrawToBitmap(whole, new Rectangle(Point.Empty, form.Size));
-                Point inside = form.PointToScreen(Point.Empty);
-                using (Bitmap picture = whole.Clone(new Rectangle(inside.X - form.Left, inside.Y - form.Top, form.ClientSize.Width, form.ClientSize.Height), whole.PixelFormat)) picture.Save(path);
+                using (Graphics g = Graphics.FromImage(picture)) g.CopyFromScreen(form.PointToScreen(Point.Empty), Point.Empty, picture.Size);
+                picture.Save(path);
             }
         }
 
