@@ -1,0 +1,52 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        shell: cmd
+        run: build.cmd
+
+      # The runner's screen is small, which would limit the sizes that can be tested.
+      - name: Use a larger screen
+        shell: powershell
+        continue-on-error: true
+        run: Set-DisplayResolution -Width 1920 -Height 1080 -Force
+
+      - name: Test
+        shell: cmd
+        run: tests\test.cmd pictures
+
+      - name: Package
+        shell: pwsh
+        run: |
+          Compress-Archive TempTrack.exe TempTrack.zip
+          (Get-FileHash TempTrack.zip).Hash.ToLower() + "  TempTrack.zip" | Set-Content TempTrack.zip.sha256
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: TempTrack
+          path: |
+            TempTrack.zip
+            TempTrack.zip.sha256
+            pictures
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create $env:GITHUB_REF_NAME TempTrack.zip TempTrack.zip.sha256 --title "TempTrack $($env:GITHUB_REF_NAME.TrimStart('v'))" --notes-file .github/release-notes.md
