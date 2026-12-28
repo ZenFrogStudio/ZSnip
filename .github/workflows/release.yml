@@ -1,0 +1,32 @@
+name: Release
+
+# Actions > Release > Run workflow. Builds, tests and publishes the version
+# written in TempTrack.cs.
+on: workflow_dispatch
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build
+        shell: cmd
+        run: build.cmd
+
+      - name: Test
+        shell: cmd
+        run: tests\test.cmd
+
+      - name: Publish
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = [regex]::Match((Get-Content TempTrack.cs -Raw), 'AssemblyVersion\("(\d+\.\d+\.\d+)').Groups[1].Value
+          Compress-Archive TempTrack.exe TempTrack.zip
+          (Get-FileHash TempTrack.zip).Hash.ToLower() + "  TempTrack.zip" | Set-Content TempTrack.zip.sha256
+          gh release create "v$version" TempTrack.zip TempTrack.zip.sha256 --target $env:GITHUB_SHA --title "TempTrack $version" --notes-file .github/release-notes.md

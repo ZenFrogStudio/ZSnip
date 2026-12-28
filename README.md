@@ -20,10 +20,10 @@ The app is not signed, so Windows may warn you the first time. Click **More info
 | Control | Function |
 | :--- | :--- |
 | **Save to** | The folder for new recordings. Change it at any time, even while recording. |
-| **Name** | Becomes part of the file name. Type it before, during or after recording. |
+| **Name** | Becomes part of the file name. Type it before or during a recording. If you left it empty, type it afterward and press Enter. |
 | **Output** | Records what you hear. |
 | **Input** | Records your microphone or line in. |
-| **Ctrl+Alt+R** | Starts and stops from any window. |
+| **Ctrl+Alt+R** | Starts and stops from any window. If another app uses it, the shortcut is Ctrl+Shift+F9. The window shows which. |
 
 Output and Input use the device Windows has set as the default.
 
