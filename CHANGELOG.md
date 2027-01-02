@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.0 — 2027-01-01
+
+- New switch, **24-bit / 96 kHz**. Off by default. While it records, ZSnip shows when the sound is being converted from another rate.
+- New switch, **Full volume**. On by default. Quiet recordings are turned up when you press Stop, without clipping.
+- The window and the saved clip now show the bit depth as well as the rate.
+- You can start the next recording while the last one is still being saved.
+
 ## 1.2.1 — 2026-12-28
 
 - Renamed TempTrack to ZSnip. Settings saved by TempTrack carry over, and recordings are named the same way as before.

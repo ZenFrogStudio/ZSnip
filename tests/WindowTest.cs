@@ -1,5 +1,6 @@
 // Opens the real window and checks it at every display size: nothing may overlap,
-// leave the window or be cut off. Also checks keys, mouse buttons and minimizing.
+// leave the window or be cut off. Also checks keys, mouse buttons and minimizing, and
+// that finished files have the right volume, format and samples.
 //
 //   WindowTest.exe              run the checks
 //   WindowTest.exe <folder>     run the checks and save pictures there
@@ -39,6 +40,8 @@ namespace ZSnip
             if (pictures != null) ReadmePicture(Path.Combine(pictures, "zsnip.png"));
             Minimized();
             KeysAndMouse();
+            Volume();
+            Finished();
             Recorder();
 
             Directory.Delete(Settings.Home, true);
@@ -53,10 +56,15 @@ namespace ZSnip
             File.WriteAllLines(Path.Combine(Settings.Home, "TempTrack", "settings.txt"), new[] { @"D:\Film", "chase", "1.1", "input" });
             Settings old = Settings.Load();
             Check(old.Folder == @"D:\Film" && old.Name == "chase" && old.Input, "Settings from TempTrack were not read");
+            Check(!old.HighRes && old.Full, "Settings from before 1.3 should mean Windows quality and full volume");
 
             old.Folder = @"D:\New";
+            old.HighRes = true;
+            old.Full = false;
             old.Save();
-            Check(Settings.Load().Folder == @"D:\New", "ZSnip's own settings were not used first");
+            Settings saved = Settings.Load();
+            Check(saved.Folder == @"D:\New", "ZSnip's own settings were not used first");
+            Check(saved.HighRes && !saved.Full && saved.Input, "The switches were not remembered");
 
             Directory.Delete(Settings.Home, true);
             Check(Settings.Load().Folder == null, "A new install should have no folder chosen");
@@ -117,6 +125,9 @@ namespace ZSnip
             Fits(scale, "Choose", "Segoe UI Semibold", 13, 68);
             Fits(scale, "No folder chosen", "Segoe UI Semibold", 14, 204);
             Fits(scale, "Output", "Segoe UI Semibold", 14, 78);
+            Fits(scale, "24-bit / 96 kHz", "Segoe UI Semibold", 13, 112);
+            Fits(scale, "Full volume", "Segoe UI Semibold", 13, 112);
+            Fits(scale, "1:23  \u00B7  24-bit 96 kHz stereo  \u00B7  +14 dB", "Segoe UI", 12, 252);
             Fits(scale, "Name", "Segoe UI", 13, 48);
             Fits(scale, "1:23:45", "Segoe UI Semilight", 46, 348);
             Fits(scale, "Ctrl+Shift+F9 works from any window", "Segoe UI", 13, 356);
@@ -127,7 +138,9 @@ namespace ZSnip
                 "Phone quality (16 kHz mono). End any call, then try again.",
                 "Stopped and saved, because Windows switched to another output.",
                 "Mic blocked. Allow it in Settings > Privacy > Microphone.",
-                "Another app has taken sole control of the sound device."
+                "Another app has taken sole control of the sound device.",
+                "This sound device can't record at 96 kHz. Turn off 24-bit / 96 kHz.",
+                "24-bit 96 kHz stereo, from 48 kHz"
             })
             {
                 Size size = TextRenderer.MeasureText(text, Theme.Font("Segoe UI", (int)Math.Round(13 * scale)), new Size(message.Width, 9999), TextFormatFlags.WordBreak | TextFormatFlags.NoPadding);
@@ -187,22 +200,107 @@ namespace ZSnip
                 Send(source, LeftDown, 1, other);
                 Check(source.Input != input, "a left click should switch the source");
                 source.Input = input;   // put the setting back
+
+                foreach (Toggle toggle in form.Controls.OfType<Toggle>())
+                {
+                    bool on = toggle.On;
+                    Send(toggle, LeftDown, 1, middle);
+                    Send(toggle, LeftUp, 0, middle);
+                    Check(toggle.On != on, "a left click should change " + toggle.AccessibleName);
+                    Send(toggle, KeyDown, (int)Keys.Space, 1);
+                    Check(toggle.On == on, "Space should change " + toggle.AccessibleName);
+                    Send(toggle, RightDown, 2, middle);
+                    Send(toggle, RightUp, 0, middle);
+                    Check(toggle.On == on, "a right click should not change " + toggle.AccessibleName);
+                }
             }
         }
+
+        static void Volume()
+        {
+            Check(Near(Finisher.Gain(0.0891f, 32, true), 10), "a clip peaking at -21 dB should be raised 20 dB");
+            Check(Finisher.Decibels(Finisher.Gain(0.0891f, 32, true)) == 20, "the raise should read as 20 dB");
+            Check(Finisher.Gain(0.0891f, 32, false) == 1, "nothing should be raised with Full volume off");
+            Check(Near(Finisher.Gain(0.0002f, 32, true), 100), "a nearly silent clip should be raised 40 dB at most");
+            Check(Finisher.Gain(0.95f, 32, true) == 1 && Finisher.Gain(0.95f, 24, true) == 1, "a loud clip should be left alone");
+            Check(Finisher.Gain(0, 24, true) == 1, "silence should be left alone");
+            Check(Near(Finisher.Gain(2, 24, true), 0.4455f) && Near(Finisher.Gain(2, 32, true), 0.4455f), "a clip over the maximum should be lowered with Full volume on");
+            Check(Near(Finisher.Gain(2, 24, false), 0.5f), "24-bit should be lowered to fit instead of clipping");
+            Check(Finisher.Gain(2, 32, false) == 1, "32-bit float can go over the maximum, so it should be left alone");
+        }
+
+        static void Finished()
+        {
+            // Long enough to need more than one pass, and an odd number of samples in mono.
+            foreach (int channels in new[] { 1, 2 })
+                foreach (int bits in new[] { 24, 32 })
+                    foreach (float gain in new[] { 1f, 8f })
+                    {
+                        string what = channels + " channel, " + bits + "-bit, gain " + gain + ": ";
+                        string from = Path.Combine(Settings.Home, "recording.wav"), to = Path.Combine(Settings.Home, "finished.wav");
+                        var sent = new float[150001 * channels];
+                        for (int i = 0; i < sent.Length; i++) sent[i] = (float)(0.1 * Math.Sin(i * 0.05));
+                        var raw = new byte[sent.Length * 4];
+                        Buffer.BlockCopy(sent, 0, raw, 0, raw.Length);
+                        using (var w = new WavWriter(from, 96000, channels, 32)) w.Write(raw, raw.Length);
+
+                        Finisher.Finish(from, to, 96000, channels, bits, gain);
+                        Check(!File.Exists(from), what + "the recording was left behind");
+
+                        byte[] file = File.ReadAllBytes(to);
+                        int start = bits == 32 ? 58 : 44, size = bits / 8, data = sent.Length * size;
+                        Check(file.Length == start + data + data % 2, what + "wrong length");
+                        Check(BitConverter.ToInt32(file, 4) == file.Length - 8, what + "wrong RIFF size");
+                        Check(BitConverter.ToInt32(file, start - 4) == data, what + "wrong data size");
+                        Check(BitConverter.ToInt16(file, 20) == (bits == 32 ? 3 : 1) && BitConverter.ToInt16(file, 22) == channels, what + "wrong type or channels");
+                        Check(BitConverter.ToInt32(file, 24) == 96000 && BitConverter.ToInt32(file, 28) == 96000 * channels * size, what + "wrong rate");
+                        Check(BitConverter.ToInt16(file, 32) == channels * size && BitConverter.ToInt16(file, 34) == bits, what + "wrong sample size");
+
+                        double worst = 0;
+                        for (int i = 0; i < sent.Length; i++)
+                        {
+                            int at = start + i * size;
+                            double got = bits == 32 ? BitConverter.ToSingle(file, at) : (file[at] | file[at + 1] << 8 | (sbyte)file[at + 2] << 16) / 8388608.0;
+                            worst = Math.Max(worst, Math.Abs(got - sent[i] * (double)gain));
+                        }
+                        Check(worst <= (bits == 32 ? 1e-7 : 0.51 / 8388608), what + "samples are off by " + worst);
+                        File.Delete(to);
+                    }
+
+            // Full scale has to stay full scale, not wrap around to the other side.
+            string loud = Path.Combine(Settings.Home, "loud.wav"), fit = Path.Combine(Settings.Home, "fit.wav");
+            var edge = new byte[16];
+            Buffer.BlockCopy(new[] { 1f, -1f, 1.5f, -1.5f }, 0, edge, 0, 16);
+            using (var w = new WavWriter(loud, 48000, 1, 32)) w.Write(edge, 16);
+            File.WriteAllText(fit, "someone else's file");
+            bool refused = false;
+            try { Finisher.Finish(loud, fit, 48000, 1, 24, 1); } catch (IOException) { refused = true; }
+            Check(refused && File.Exists(loud) && File.ReadAllText(fit) == "someone else's file", "a file that is already there must be left alone, and the recording kept");
+            Check(Directory.GetFiles(Settings.Home, "*.unfinished").Length == 0, "an unfinished file was left behind");
+            File.Delete(fit);
+            Finisher.Finish(loud, fit, 48000, 1, 24, 1);
+            Check(File.ReadAllBytes(fit).Skip(44).SequenceEqual(new byte[] { 255, 255, 127, 0, 0, 128, 255, 255, 127, 0, 0, 128 }), "full scale should be limited, not wrap around");
+            File.Delete(fit);
+        }
+
+        static bool Near(float a, float b) { return Math.Abs(a - b) < 0.001f * b; }
 
         // Works with or without a sound device: it either records or says why it can't.
         static void Recorder()
         {
+            foreach (bool highRes in new[] { false, true })
             foreach (bool input in new[] { false, true })
             {
                 string path = Path.Combine(Path.GetTempPath(), "zsnip-" + Guid.NewGuid().ToString("N") + ".wav");
                 var recorder = new LoopbackRecorder();
-                string problem = recorder.Start(path, input);
+                string problem = recorder.Start(path, input, highRes);
                 if (problem == null)
                 {
                     Thread.Sleep(300);
                     recorder.Stop();
-                    Check(new FileInfo(path).Length >= 58, "the file has no header");
+                    byte[] file = File.ReadAllBytes(path);
+                    Check(file.Length >= 58, "the file has no header");
+                    Check(!highRes || BitConverter.ToInt32(file, 24) == 96000, "the recording is not at 96 kHz");
                     File.Delete(path);
                 }
                 else Check(problem.Length > 0 && !File.Exists(path), "a failed start should leave no file");
@@ -220,6 +318,7 @@ namespace ZSnip
                 form.Controls.OfType<TextBox>().First().Text = "river chase";
 
                 var recorder = new LoopbackRecorder();
+                Set(recorder, "sourceRate", 48000);
                 Set(recorder, "rate", 48000);
                 Set(recorder, "channels", 2);
                 Set(recorder, "frames", 48000L * 42);
@@ -231,6 +330,7 @@ namespace ZSnip
                 button.Recording = true;
                 button.Level = 0.8;
                 form.Controls.OfType<SourceSwitch>().First().Enabled = false;
+                form.Controls.OfType<Toggle>().First().Enabled = false;
 
                 Picture(form, path);
                 Set(form, "recorder", null);
@@ -257,7 +357,7 @@ namespace ZSnip
 
         static void ShowClip(MainForm form, string path)
         {
-            typeof(MainForm).GetField("savedQuality", Any).SetValue(form, "48 kHz stereo");
+            typeof(MainForm).GetField("savedQuality", Any).SetValue(form, "24-bit 96 kHz stereo  \u00B7  +14 dB");
             typeof(MainForm).GetMethod("ShowSaved", Any).Invoke(form, new object[] { path, TimeSpan.FromSeconds(83) });
             Application.DoEvents();
         }
