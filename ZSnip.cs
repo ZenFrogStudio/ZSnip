@@ -25,8 +25,8 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("ZSnip")]
 [assembly: AssemblyCompany("Z3n")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 Z3n")]
-[assembly: AssemblyVersion("1.2.1.0")]
-[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace ZSnip
 {
@@ -356,6 +356,50 @@ namespace ZSnip
         }
     }
 
+    // A setting that is on or off. The whole card is the button.
+    sealed class Toggle : Widget
+    {
+        readonly string label, spoken;
+        bool on;
+        public event EventHandler Changed;
+
+        public bool On
+        {
+            get { return on; }
+            set
+            {
+                if (on == value) return;
+                on = value;
+                Describe();
+                Invalidate();
+                if (Changed != null) Changed(this, EventArgs.Empty);
+            }
+        }
+
+        public Toggle(string label, string spoken)
+        {
+            this.label = label;
+            this.spoken = spoken;
+            AccessibleRole = AccessibleRole.CheckButton;
+            Click += delegate { On = !On; };
+            Describe();
+        }
+
+        void Describe() { AccessibleName = spoken + (on ? ". On" : ". Off"); }
+
+        protected override void Draw(Graphics g)
+        {
+            Theme.Box(g, ClientRectangle, S(12), Hot && Enabled ? Theme.CardHot : Theme.Card);
+            Theme.Write(g, label, Theme.Font("Segoe UI Semibold", S(13)), Enabled ? Theme.Text : Theme.Dim, new Rectangle(S(16), 0, Width - S(72), Height), TextFormatFlags.VerticalCenter);
+
+            var track = new RectangleF(Width - S(50), (Height - S(20)) / 2f, S(36), S(20));
+            Theme.Box(g, track, track.Height / 2, on ? (Enabled ? Theme.Teal : Theme.Picked) : Theme.Fill);
+            float knob = S(14), gap = (track.Height - knob) / 2;
+            var dot = new RectangleF(on ? track.Right - gap - knob : track.X + gap, track.Y + gap, knob, knob);
+            using (var brush = new SolidBrush(on && Enabled ? Color.White : Theme.Dim)) g.FillEllipse(brush, dot);
+        }
+    }
+
     sealed class RecordButton : Widget
     {
         bool recording;
@@ -420,10 +464,12 @@ namespace ZSnip
         const int HotKeyMessage = 0x0312, DpiChangedMessage = 0x02E0;
         const int HotKeyId = 1;
         const uint Alt = 1, Ctrl = 2, Shift = 4, NoRepeat = 0x4000;
-        const int WindowWidth = 420, ShortHeight = 494, TallHeight = 570;   // taller once there is a clip to show
+        const int WindowWidth = 420, ShortHeight = 550, TallHeight = 626;   // taller once there is a clip to show
 
         readonly FolderCard folderCard = new FolderCard();
         readonly TextBox name = new TextBox();
+        readonly Toggle highRes = new Toggle("24-bit / 96 kHz", "Record in 24-bit, 96 kilohertz");
+        readonly Toggle full = new Toggle("Full volume", "Raise quiet recordings to full volume");
         readonly SourceSwitch source = new SourceSwitch();
         readonly RecordButton record = new RecordButton();
         readonly IconButton play = new IconButton("Play the last recording", Icons.Play);
@@ -436,6 +482,9 @@ namespace ZSnip
         string savedPath, savedQuality;
         TimeSpan savedLength;
         bool lastIsUntitled;
+        Thread saver;        // the newest save; each one waits for the one before it
+        int saving;
+        string heldNote;     // a problem with one clip that came up while the next was recording
         bool choosing;
         bool refit;
         string hotKeyName = "";
@@ -446,7 +495,7 @@ namespace ZSnip
 
         public MainForm()
         {
-            Text = "ZSnip 1.2";
+            Text = "ZSnip 1.3";
             AutoScaleMode = AutoScaleMode.None;
             BackColor = Theme.Back;
             DoubleBuffered = true;
@@ -473,12 +522,16 @@ namespace ZSnip
 
             source.Input = settings.Input;
             source.Changed += delegate { settings.Input = source.Input; settings.Save(); ShowIdle(null); };
-            record.Click += delegate { Toggle(); };
+            highRes.On = settings.HighRes;
+            highRes.Changed += delegate { settings.HighRes = highRes.On; settings.Save(); };
+            full.On = settings.Full;
+            full.Changed += delegate { settings.Full = full.On; settings.Save(); };
+            record.Click += delegate { StartOrStop(); };
             play.Click += delegate { OpenSaved(); };
             show.Click += delegate { ShowInFolder(); };
             play.Visible = show.Visible = false;
             source.Surface = record.Surface = play.Surface = show.Surface = Theme.Card;
-            Controls.AddRange(new Control[] { folderCard, name, source, record, play, show });
+            Controls.AddRange(new Control[] { folderCard, name, highRes, full, source, record, play, show });
 
             clock.Interval = 50;
             clock.Tick += delegate { Tick(); };
@@ -503,12 +556,12 @@ namespace ZSnip
 
             FitWindow(S(WindowWidth), S(height));
             nameBox = At(20, 96, 380, 44);
-            stage = At(20, 152, 380, 322);
-            time = At(36, 210, 348, 60);
-            wave = At(40, 274, 340, 44);
-            action = At(36, 410, 348, 20);
-            message = At(32, 432, 356, 40);
-            clip = At(20, 486, 380, 64);
+            stage = At(20, 208, 380, 322);
+            time = At(36, 266, 348, 60);
+            wave = At(40, 330, 340, 44);
+            action = At(36, 466, 348, 20);
+            message = At(32, 488, 356, 40);
+            clip = At(20, 542, 380, 64);
 
             foreach (Control c in Controls)
             {
@@ -516,10 +569,12 @@ namespace ZSnip
                 if (widget != null) widget.Zoom = zoom;
             }
             folderCard.Bounds = At(20, 20, 380, 64);
-            source.Bounds = At(98, 166, 224, 40);
-            record.Bounds = new Rectangle(S(172), S(330), S(76), S(76));
-            play.Bounds = new Rectangle(S(32), S(498), S(40), S(40));
-            show.Bounds = new Rectangle(S(348), S(498), S(40), S(40));
+            highRes.Bounds = At(20, 152, 184, 44);
+            full.Bounds = At(216, 152, 184, 44);
+            source.Bounds = At(98, 222, 224, 40);
+            record.Bounds = new Rectangle(S(172), S(386), S(76), S(76));
+            play.Bounds = new Rectangle(S(32), S(554), S(40), S(40));
+            show.Bounds = new Rectangle(S(348), S(554), S(40), S(40));
             name.Font = Theme.Font("Segoe UI", S(15));
             name.SetBounds(S(88), nameBox.Y + (nameBox.Height - name.Height) / 2, S(296), name.Height);
             Invalidate(true);
@@ -646,7 +701,7 @@ namespace ZSnip
                 Arrange();
                 return;
             }
-            if (m.Msg == HotKeyMessage && m.WParam.ToInt32() == HotKeyId) Toggle();
+            if (m.Msg == HotKeyMessage && m.WParam.ToInt32() == HotKeyId) StartOrStop();
             base.WndProc(ref m);
         }
 
@@ -655,12 +710,13 @@ namespace ZSnip
             if (recorder != null) StopRecording();
             settings.Name = name.Text;
             settings.Save();
+            if (e.CloseReason == CloseReason.WindowsShutDown && saver != null) saver.Join();   // Windows ends the app soon after this
             base.OnFormClosing(e);
         }
 
         // ---- recording
 
-        void Toggle()
+        void StartOrStop()
         {
             if (recorder != null) StopRecording();
             else if (!choosing && (settings.Folder != null || ChooseFolder())) StartRecording();
@@ -672,7 +728,7 @@ namespace ZSnip
             try
             {
                 Directory.CreateDirectory(settings.Folder);
-                temp = Path.Combine(settings.Folder, "recording-" + DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture) + ".wav");
+                temp = Path.Combine(settings.Folder, "recording-" + DateTime.Now.ToString("yyyyMMdd-HHmmssfff", CultureInfo.InvariantCulture) + ".wav");
             }
             catch (Exception ex)
             {
@@ -681,7 +737,7 @@ namespace ZSnip
             }
 
             var next = new LoopbackRecorder();
-            string problem = next.Start(temp, settings.Input);
+            string problem = next.Start(temp, settings.Input, settings.HighRes);
             if (problem != null)
             {
                 ShowIdle(problem);
@@ -690,7 +746,8 @@ namespace ZSnip
             recorder = next;
             Array.Clear(levels, 0, levels.Length);
             record.Recording = true;
-            source.Enabled = false;
+            if (ActiveControl == source || ActiveControl == highRes) ActiveControl = record;   // or Space would land on the next switch
+            source.Enabled = highRes.Enabled = false;
             clock.Start();
             Tick();
             Invalidate();
@@ -702,42 +759,103 @@ namespace ZSnip
             LoopbackRecorder done = recorder;
             recorder = null;
             done.Stop();
-            source.Enabled = true;
+            source.Enabled = highRes.Enabled = true;
             record.Recording = false;
             Array.Clear(levels, 0, levels.Length);
 
             if (done.Duration == TimeSpan.Zero)
             {
-                TryDelete(done.FilePath);
-                ShowIdle(done.Error ?? (done.FromInput ? "No sound came in, so nothing was saved." : "Nothing was playing, so nothing was saved."));
+                Files.TryDelete(done.FilePath);
+                ShowIdle(Join(heldNote, done.Error ?? (done.FromInput ? "No sound came in, so nothing was saved." : "Nothing was playing, so nothing was saved.")));
+                heldNote = null;
                 return;
             }
 
-            string final = done.FilePath;
-            string note = done.Error;
-            try
-            {
-                final = FileNames.Next(settings.Folder, DateTime.Now, name.Text);
-                File.Move(done.FilePath, final);
-            }
-            catch (Exception ex)
-            {
-                // The recording itself is safe under its temporary name.
-                final = done.FilePath;
-                note = "Saved, but couldn't rename it: " + ex.Message;
-            }
-            lastIsUntitled = FileNames.Slug(name.Text) == FileNames.Untitled;
-            savedQuality = done.Quality;
-            ShowSaved(final, done.Duration);
-            ShowIdle(note);
-            if (note == null) Say("Saved", Theme.Dim);
+            Save(done);
         }
+
+        // Runs on its own thread, so the next recording can start right away and a long
+        // clip doesn't freeze the window. If the window closes, the save still finishes.
+        void Save(LoopbackRecorder done)
+        {
+            string folder = settings.Folder, title = name.Text;
+            bool fullVolume = settings.Full;
+            DateTime when = DateTime.Now;
+            Thread before = saver;
+            saving++;
+            ShowIdle(null);
+            Say("Saving", Theme.Dim);
+
+            saver = new Thread(delegate()
+            {
+                if (before != null) before.Join();
+                var saved = new SavedClip { Length = done.Duration, Untitled = FileNames.Slug(title) == FileNames.Untitled };
+                try
+                {
+                    saved.Gain = Finisher.Gain(done.Loudest, done.Bits, fullVolume);
+                    saved.Path = FileNames.Next(folder, when, title);
+                    Finisher.Finish(done.FilePath, saved.Path, done.Rate, done.Channels, done.Bits, saved.Gain);
+                    saved.Quality = done.Quality;
+                    saved.Note = done.Error;
+                }
+                catch (Exception ex)
+                {
+                    // The recording itself is safe. Naming it works even when the disk is full.
+                    saved.Gain = 1;
+                    saved.Path = done.FilePath;
+                    saved.Quality = LoopbackRecorder.Describe(32, done.Rate, done.Channels);
+                    saved.Note = done.Error != null ? done.Error + " Saved as it came in." : "Saved as it came in. " + ex.Message;
+                    try
+                    {
+                        string named = FileNames.Next(folder, when, title);
+                        File.Move(done.FilePath, named);
+                        saved.Path = named;
+                    }
+                    catch (Exception) { }   // it keeps its temporary name
+                }
+                try { BeginInvoke(new MethodInvoker(delegate { ShowResult(saved); })); }
+                catch (InvalidOperationException) { }   // the window has closed
+            }) { Name = "Saver" };
+            saver.Start();
+        }
+
+        sealed class SavedClip
+        {
+            public string Path, Quality, Note;
+            public TimeSpan Length;
+            public bool Untitled;
+            public float Gain;
+        }
+
+        void ShowResult(SavedClip saved)
+        {
+            if (IsDisposed) return;
+            saving--;
+            int change = Finisher.Decibels(saved.Gain);
+            lastIsUntitled = saved.Untitled;
+            savedQuality = saved.Quality + (change == 0 ? "" : "  \u00B7  " + (change > 0 ? "+" : "") + change + " dB");
+            ShowSaved(saved.Path, saved.Length);
+
+            if (recorder != null || saving > 0)
+            {
+                if (saved.Note != null) heldNote = Join(heldNote, "An earlier clip: " + saved.Note);
+                return;
+            }
+            string note = Join(heldNote, saved.Note);
+            heldNote = null;
+            ShowIdle(note);
+            if (note == null) Say(change == 0 ? "Saved" : "Saved, volume " + (change > 0 ? "raised " : "lowered ") + Math.Abs(change) + " dB", Theme.Dim);
+            if (!name.Focused) NameLastClip();   // a name typed while it was saving
+            if (note != null) Say(note, Theme.Amber);
+        }
+
+        static string Join(string first, string second) { return first == null ? second : second == null ? first : first + " " + second; }
 
         // Typing a name after stopping names the clip just saved. Clips that
         // already have a name are left alone.
         void NameLastClip()
         {
-            if (recorder != null || savedPath == null || !lastIsUntitled || FileNames.Slug(name.Text) == FileNames.Untitled) return;
+            if (recorder != null || saving > 0 || savedPath == null || !lastIsUntitled || FileNames.Slug(name.Text) == FileNames.Untitled) return;
             try
             {
                 string final = FileNames.Next(Path.GetDirectoryName(savedPath), DateTime.Now, name.Text);
@@ -764,9 +882,10 @@ namespace ZSnip
             levels[levels.Length - 1] = level;
             record.Level = level;
 
-            if (recorder.PhoneQuality && !recorder.FromInput) Say("Phone quality (" + recorder.Quality + "). End any call, then try again.", Theme.Amber);
+            if (recorder.PhoneQuality && !recorder.FromInput) Say("Phone quality (" + recorder.SourceQuality + "). End any call, then try again.", Theme.Amber);
             else if (recorder.Duration == TimeSpan.Zero) Say(recorder.FromInput ? "Waiting for the input" : "Waiting for sound", Theme.Dim);
-            else Say(recorder.Quality + (recorder.PhoneQuality ? " (phone quality)" : ""), recorder.PhoneQuality ? Theme.Amber : Theme.Dim);
+            else if (recorder.PhoneQuality) Say("Phone quality (" + recorder.SourceQuality + ")", Theme.Amber);
+            else Say(recorder.Quality + (recorder.Converted ? ", from " + LoopbackRecorder.Kilohertz(recorder.SourceRate) : ""), Theme.Dim);
             Invalidate(time);
             Invalidate(wave);
         }
@@ -862,14 +981,17 @@ namespace ZSnip
         {
             return ((int)t.TotalMinutes).ToString(CultureInfo.InvariantCulture) + ":" + t.Seconds.ToString("00", CultureInfo.InvariantCulture);
         }
+    }
 
-        static void TryDelete(string path)
+    // ---------------------------------------------------------------- files
+
+    static class Files
+    {
+        public static void TryDelete(string path)
         {
             try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
-
-    // ---------------------------------------------------------------- files
 
     static class FileNames
     {
@@ -905,6 +1027,8 @@ namespace ZSnip
         public string Folder;   // null until one has been chosen
         public string Name = "";
         public bool Input;      // false records the output
+        public bool HighRes;    // 24-bit, 96 kHz; false keeps what Windows is using
+        public bool Full = true;
 
         internal static string Home = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
 
@@ -923,6 +1047,8 @@ namespace ZSnip
                 // Version 1.0 filled in a folder by itself, so only a folder saved by 1.1 or later counts as chosen.
                 if (lines.Length > 2 && lines[0].Trim() != "") settings.Folder = lines[0].Trim();
                 settings.Input = lines.Length > 3 && lines[3].Trim() == "input";
+                settings.HighRes = lines.Length > 4 && lines[4].Trim() == "24-96";
+                settings.Full = lines.Length <= 5 || lines[5].Trim() != "as-played";
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -934,7 +1060,7 @@ namespace ZSnip
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                File.WriteAllLines(FilePath, new[] { Folder ?? "", Name, "1.1", Input ? "input" : "output" });
+                File.WriteAllLines(FilePath, new[] { Folder ?? "", Name, "1.1", Input ? "input" : "output", HighRes ? "24-96" : "windows", Full ? "full" : "as-played" });
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -1027,38 +1153,48 @@ namespace ZSnip
 
     // ---------------------------------------------------------------- sound
 
-    // Writes 32-bit float, the format Windows mixes sound in, so nothing is rounded
-    // or clipped on the way to the file. The sizes in the header are refreshed as it
-    // goes, so a crash or power cut still leaves a playable file.
+    // Writes 32-bit float or 24-bit WAV. Recording always uses 32-bit float, the format
+    // Windows mixes sound in, so nothing is rounded or clipped on the way to the file.
+    // The sizes in the header are refreshed as it goes, so a crash or power cut still
+    // leaves a playable file.
     sealed class WavWriter : IDisposable
     {
         public const long MaxDataBytes = 4000000000L;   // a WAV file can't pass 4 GB
+        public const int FloatStart = 58;               // where the sound begins in a 32-bit float file
 
         readonly FileStream file;
-        readonly int byteRate, frameBytes;
+        readonly bool isFloat;
+        readonly int byteRate, frameBytes, start;
         long nextHeader;
+        bool complete;
 
         public long DataBytes { get; private set; }
 
-        public WavWriter(string path, int rate, int channels)
+        public WavWriter(string path, int rate, int channels, int bits)
         {
-            frameBytes = channels * 4;
+            isFloat = bits == 32;
+            frameBytes = channels * bits / 8;
             byteRate = rate * frameBytes;
             nextHeader = byteRate;
+            start = isFloat ? FloatStart : 44;
             file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 1 << 16);
             var w = new BinaryWriter(file);
-            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(50u); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
-            w.Write(18u); w.Write((ushort)3); w.Write((ushort)channels); w.Write((uint)rate);
-            w.Write((uint)byteRate); w.Write((ushort)frameBytes); w.Write((ushort)32); w.Write((ushort)0);
-            w.Write(Encoding.ASCII.GetBytes("fact")); w.Write(4u); w.Write(0u);
+            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write((uint)(start - 8)); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+            w.Write(isFloat ? 18u : 16u); w.Write((ushort)(isFloat ? 3 : 1)); w.Write((ushort)channels); w.Write((uint)rate);
+            w.Write((uint)byteRate); w.Write((ushort)frameBytes); w.Write((ushort)bits);
+            if (isFloat)
+            {
+                w.Write((ushort)0);
+                w.Write(Encoding.ASCII.GetBytes("fact")); w.Write(4u); w.Write(0u);
+            }
             w.Write(Encoding.ASCII.GetBytes("data")); w.Write(0u);
             w.Flush();
         }
 
-        public void Write(byte[] data)
+        public void Write(byte[] data, int count)
         {
-            file.Write(data, 0, data.Length);
-            DataBytes += data.Length;
+            file.Write(data, 0, count);
+            DataBytes += count;
             if (DataBytes >= nextHeader)
             {
                 nextHeader = DataBytes + byteRate;
@@ -1069,9 +1205,9 @@ namespace ZSnip
         void WriteSizes()
         {
             long end = file.Position;
-            Put(4, 50 + DataBytes);
-            Put(46, DataBytes / frameBytes);
-            Put(54, DataBytes);
+            Put(4, start - 8 + DataBytes + DataBytes % 2);
+            if (isFloat) Put(46, DataBytes / frameBytes);
+            Put(start - 4, DataBytes);
             file.Position = end;
             file.Flush();
         }
@@ -1082,10 +1218,98 @@ namespace ZSnip
             file.Write(BitConverter.GetBytes((uint)value), 0, 4);
         }
 
+        // toDisk waits until Windows has really written it, not just promised to.
+        public void Complete(bool toDisk)
+        {
+            if (complete) return;
+            complete = true;
+            if (DataBytes % 2 == 1) file.WriteByte(0);   // WAV files have an even length; 24-bit mono can come out odd
+            WriteSizes();
+            if (toDisk) file.Flush(true);
+        }
+
         public void Dispose()
         {
-            try { WriteSizes(); }
+            try { Complete(false); }
             finally { file.Dispose(); }
+        }
+    }
+
+    // Turns a finished recording into the file that is kept. The volume can only be set
+    // here, because the loudest moment isn't known until the recording has stopped.
+    //
+    // A recording is as quiet as the volume sliders it went through: the app's own, its
+    // slider in the Windows mixer, and on some devices the main Windows volume too. The
+    // mix is 32-bit float, so turning it back up afterward loses nothing.
+    static class Finisher
+    {
+        const float Target = 0.891f;    // the loudest sample ends up at -1 dB, which leaves room for MP3 and AAC
+        const float Most = 100;         // 40 dB, so a nearly silent clip isn't turned into loud hiss
+
+        // One number for the whole clip, so loud and quiet parts keep their balance.
+        public static float Gain(float loudest, int bits, bool full)
+        {
+            if (loudest > 1) return full ? Target / loudest : bits == 24 ? 1 / loudest : 1;   // over the maximum, so it would clip; only a 32-bit file can hold it
+            if (!full || loudest <= 0) return 1;
+            float gain = Math.Min(Target / loudest, Most);
+            return gain < 1.06f ? 1 : gain;   // under half a dB can't be heard
+        }
+
+        public static int Decibels(float gain) { return (int)Math.Round(20 * Math.Log10(gain)); }
+
+        // The finished file only gets its name once it is complete and on the disk, and only
+        // then is the recording deleted. A power cut can't leave half a clip that looks whole.
+        public static void Finish(string recording, string final, int rate, int channels, int bits, float gain)
+        {
+            if (bits == 32 && gain == 1)
+            {
+                File.Move(recording, final);
+                return;
+            }
+            string part = recording + ".unfinished";
+            try
+            {
+                using (var from = new FileStream(recording, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 16))
+                using (var to = new WavWriter(part, rate, channels, bits))
+                {
+                    from.Position = WavWriter.FloatStart;
+                    Copy(from, to, bits, gain);
+                    to.Complete(true);
+                }
+                File.Move(part, final);
+            }
+            catch (Exception)
+            {
+                Files.TryDelete(part);
+                throw;
+            }
+            Files.TryDelete(recording);
+        }
+
+        static void Copy(Stream from, WavWriter to, int bits, float gain)
+        {
+            var raw = new byte[1 << 18];
+            var samples = new float[raw.Length / 4];
+            var result = new byte[raw.Length];
+            for (;;)
+            {
+                int got = 0, more;
+                while (got < raw.Length && (more = from.Read(raw, got, raw.Length - got)) > 0) got += more;
+                int count = got / 4;
+                if (count == 0) return;
+                Buffer.BlockCopy(raw, 0, samples, 0, count * 4);
+                for (int i = 0; i < count; i++) samples[i] *= gain;
+                if (bits == 32) Buffer.BlockCopy(samples, 0, result, 0, count * 4);
+                else
+                    for (int i = 0; i < count; i++)
+                    {
+                        int x = (int)Math.Max(-8388608, Math.Min(8388607, Math.Round(samples[i] * 8388608.0)));
+                        result[i * 3] = (byte)x;
+                        result[i * 3 + 1] = (byte)(x >> 8);
+                        result[i * 3 + 2] = (byte)(x >> 16);
+                    }
+                to.Write(result, count * bits / 8);
+            }
         }
     }
 
@@ -1093,6 +1317,8 @@ namespace ZSnip
     {
         const float Silence = 0.0001f;        // -80 dB
         const int Loopback = 0x00020000;
+        const int Resample = unchecked((int)0x88000000);   // Windows converts the rate, with its better converter
+        const int HighRate = 96000;
         const double LeadInSeconds = 0.25;    // kept from before the first sound, so soft starts aren't clipped
 
         readonly ManualResetEvent started = new ManualResetEvent(false);
@@ -1105,12 +1331,14 @@ namespace ZSnip
         IMMDeviceEnumerator devices;
         string deviceId;
         int leadInBytes;
-        int rate, sourceChannels, channels, bits, frameBytes;
+        bool highRes;
+        int sourceRate, sourceChannels, bits, frameBytes;   // what Windows hands over
+        int rate, channels;                                 // what goes into the file
         bool isFloat;
         float[] toLeft, toRight;   // how much of each surround channel goes to each side; null for mono and stereo
         bool heardSound;
         bool opened;
-        float peak;
+        float peak, loudest;
         long frames;
 
         public string FilePath { get; private set; }
@@ -1123,14 +1351,30 @@ namespace ZSnip
             get { return rate == 0 ? TimeSpan.Zero : TimeSpan.FromSeconds((double)Interlocked.Read(ref frames) / rate); }
         }
 
-        // What Windows is mixing at, such as "48 kHz stereo". The file is the same.
-        public string Quality
-        {
-            get { return (rate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " kHz " + (channels == 1 ? "mono" : "stereo"); }
-        }
+        // The finished file. Recording itself is always 32-bit float.
+        public int Rate { get { return rate; } }
+        public int Channels { get { return channels; } }
+        public int Bits { get { return highRes ? 24 : 32; } }
+        public string Quality { get { return Describe(Bits, rate, channels); } }
+
+        // What Windows is mixing at.
+        public int SourceRate { get { return sourceRate; } }
+        public string SourceQuality { get { return Kilohertz(sourceRate) + (channels == 1 ? " mono" : " stereo"); } }
+        public bool Converted { get { return rate != sourceRate; } }
 
         // Bluetooth headsets drop to phone quality while their microphone is in use.
-        public bool PhoneQuality { get { return rate < 32000; } }
+        public bool PhoneQuality { get { return sourceRate < 32000; } }
+
+        // Loudest sample of the whole recording. Read it after stopping.
+        public float Loudest { get { return loudest; } }
+
+        public static string Kilohertz(int rate) { return (rate / 1000.0).ToString("0.#", CultureInfo.InvariantCulture) + " kHz"; }
+
+        // Such as "24-bit 96 kHz stereo".
+        public static string Describe(int bits, int rate, int channels)
+        {
+            return bits + "-bit " + Kilohertz(rate) + (channels == 1 ? " mono" : " stereo");
+        }
 
         // Loudest sample since the last call.
         public double TakePeak()
@@ -1139,10 +1383,11 @@ namespace ZSnip
         }
 
         // Returns null when recording has begun, otherwise what went wrong.
-        public string Start(string path, bool fromInput)
+        public string Start(string path, bool fromInput, bool highRes)
         {
             FilePath = path;
             FromInput = fromInput;
+            this.highRes = highRes;
             heardSound = fromInput;   // only music playback waits for the first sound
             thread = new Thread(Run) { IsBackground = true, Name = "Recorder", Priority = ThreadPriority.AboveNormal };
             thread.SetApartmentState(ApartmentState.MTA);
@@ -1167,7 +1412,7 @@ namespace ZSnip
                 try
                 {
                     client = OpenDefaultDevice(out capture);
-                    wav = new WavWriter(FilePath, rate, channels);
+                    wav = new WavWriter(FilePath, rate, channels, 32);
                     Check(client.Start());
                 }
                 catch (Exception ex)
@@ -1209,7 +1454,7 @@ namespace ZSnip
             finally
             {
                 try { if (wav != null) wav.Dispose(); }
-                catch (IOException ex) { Error = "The file may be incomplete. " + ex.Message; }
+                catch (Exception ex) { Error = Error ?? "The file may be incomplete. " + ex.Message; }   // the first problem is the one that matters
                 if (client != null) Marshal.ReleaseComObject(client);
                 ended = true;
             }
@@ -1231,7 +1476,14 @@ namespace ZSnip
             try
             {
                 ReadFormat(format);
-                Check(client.Initialize(0, FromInput ? 0 : Loopback, 10000000, 0, format, IntPtr.Zero));   // shared, 1 second of buffer
+                int flags = FromInput ? 0 : Loopback;
+                if (Converted)
+                {
+                    Marshal.WriteInt32(format, 4, rate);
+                    Marshal.WriteInt32(format, 8, rate * frameBytes);
+                    flags |= Resample;
+                }
+                Check(client.Initialize(0, flags, 10000000, 0, format, IntPtr.Zero));   // shared, 1 second of buffer
             }
             finally { Marshal.FreeCoTaskMem(format); }
 
@@ -1265,7 +1517,8 @@ namespace ZSnip
         {
             int tag = (ushort)Marshal.ReadInt16(format, 0);
             sourceChannels = (ushort)Marshal.ReadInt16(format, 2);
-            rate = Marshal.ReadInt32(format, 4);
+            sourceRate = Marshal.ReadInt32(format, 4);
+            rate = highRes ? HighRate : sourceRate;
             frameBytes = (ushort)Marshal.ReadInt16(format, 12);
             bits = (ushort)Marshal.ReadInt16(format, 14);
             if (tag == 0xFFFE) tag = Marshal.ReadInt32(format, 24);       // extensible: the real type is in SubFormat
@@ -1306,19 +1559,19 @@ namespace ZSnip
                 uint count, flags;
                 ulong position, time;
                 Check(capture.GetBuffer(out data, out count, out flags, out position, out time));
-                float loudest;
-                byte[] samples = Convert(data, (int)count, (flags & 2) != 0, out loudest);
+                float top;
+                byte[] samples = Convert(data, (int)count, (flags & 2) != 0, out top);
                 Check(capture.ReleaseBuffer(count));
-                Keep(samples, loudest, wav);
+                Keep(samples, top, wav);
                 Check(capture.GetNextPacketSize(out waiting));
             }
         }
 
-        byte[] Convert(IntPtr data, int count, bool silent, out float loudest)
+        byte[] Convert(IntPtr data, int count, bool silent, out float top)
         {
             var mixed = new float[count * channels];
             var result = new byte[mixed.Length * 4];
-            loudest = 0;
+            top = 0;
             if (silent || count == 0) return result;
 
             var raw = new byte[count * frameBytes];
@@ -1341,7 +1594,7 @@ namespace ZSnip
                 mixed[f * 2] = left;
                 mixed[f * 2 + 1] = right;
             }
-            foreach (float x in mixed) if (Math.Abs(x) > loudest) loudest = Math.Abs(x);
+            foreach (float x in mixed) if (Math.Abs(x) > top) top = Math.Abs(x);
             Buffer.BlockCopy(mixed, 0, result, 0, result.Length);
             return result;
         }
@@ -1359,14 +1612,15 @@ namespace ZSnip
         }
 
         // Skips the silence before the music starts.
-        void Keep(byte[] samples, float loudest, WavWriter wav)
+        void Keep(byte[] samples, float top, WavWriter wav)
         {
-            lock (peakLock) { if (loudest > peak) peak = loudest; }
+            lock (peakLock) { if (top > peak) peak = top; }
+            if (top > loudest) loudest = top;
             if (!heardSound)
             {
                 leadIn.Enqueue(samples);
                 leadInBytes += samples.Length;
-                if (loudest < Silence)
+                if (top < Silence)
                 {
                     int limit = (int)(rate * LeadInSeconds) * channels * 4;
                     while (leadIn.Count > 1 && leadInBytes - leadIn.Peek().Length >= limit) leadInBytes -= leadIn.Dequeue().Length;
@@ -1382,7 +1636,7 @@ namespace ZSnip
 
         void Write(byte[] samples, WavWriter wav)
         {
-            wav.Write(samples);
+            wav.Write(samples, samples.Length);
             Interlocked.Add(ref frames, samples.Length / (channels * 4));
         }
 
@@ -1398,6 +1652,7 @@ namespace ZSnip
                 case 0x80070490: return FromInput ? "Windows has no microphone or line in turned on." : "Windows has no sound output turned on.";
                 case 0x80070005: return FromInput && !opened ? "Mic blocked. Allow it in Settings > Privacy > Microphone." : ex.Message;
                 case 0x88890004: return "The sound device was unplugged or changed.";
+                case 0x88890008: return highRes ? "This sound device can't record at 96 kHz. Turn off 24-bit / 96 kHz." : "ZSnip can't use this sound device's format.";
                 case 0x8889000A: return "Another app has taken sole control of the sound device.";
                 case 0x88890010: return "The Windows audio service isn't running.";
                 default:
